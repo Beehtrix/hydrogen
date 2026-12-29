@@ -18,6 +18,18 @@ class MemoryKeyValueCache implements KeyValueCacheLike {
 
 const strategy = Cache.long({ maxAge: 60, staleWhileRevalidate: 60 });
 
+function createFailedBodyResponse(status = 200) {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.error(new Error("body stream failed"));
+    },
+  });
+  return new Response(body, {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 describe("createFetchWithCache", () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -453,5 +465,70 @@ describe("createFetchWithCache", () => {
     await expect(fetchWithCache("https://example.com/products")).resolves.toBe(response);
 
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects when an OK response body fails to read", async () => {
+    const cache = new MemoryKeyValueCache();
+    const fetch = vi.fn(async () => createFailedBodyResponse());
+    const fetchWithCache = createFetchWithCache({ cache, fetch });
+
+    await expect(
+      fetchWithCache("https://example.com/products", undefined, {
+        key: "ok-body-error",
+        strategy,
+      }),
+    ).rejects.toThrow("body stream failed");
+
+    expect(cache.store.size).toBe(0);
+  });
+
+  it("rejects when a non-retryable response body fails to read", async () => {
+    const cache = new MemoryKeyValueCache();
+    const fetch = vi.fn(async () => createFailedBodyResponse(404));
+    const fetchWithCache = createFetchWithCache({ cache, fetch });
+
+    await expect(
+      fetchWithCache("https://example.com/missing", undefined, {
+        key: "not-found-body-error",
+        strategy,
+      }),
+    ).rejects.toThrow("body stream failed");
+
+    expect(cache.store.size).toBe(0);
+  });
+
+  it("serves stale cached responses when a refresh body fails to read", async () => {
+    vi.useFakeTimers();
+
+    const cache = new MemoryKeyValueCache();
+    const waitUntil = vi.fn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ version: 1 }))
+      .mockResolvedValueOnce(createFailedBodyResponse());
+    const fetchWithCache = createFetchWithCache({ cache, fetch, waitUntil });
+    const staleIfErrorStrategy = Cache.long({
+      maxAge: 1,
+      staleIfError: 60,
+      staleWhileRevalidate: 0,
+    });
+
+    await fetchWithCache("https://example.com/products", undefined, {
+      key: "stale-if-error-body-error",
+      strategy: staleIfErrorStrategy,
+    });
+    await Promise.all(waitUntil.mock.calls.map(([promise]) => promise));
+
+    vi.advanceTimersByTime(2000);
+
+    const response = await fetchWithCache("https://example.com/products", undefined, {
+      key: "stale-if-error-body-error",
+      strategy: staleIfErrorStrategy,
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-status")).toBe("Hydrogen; hit");
+    await expect(response.json()).resolves.toEqual({ version: 1 });
   });
 });

@@ -170,7 +170,6 @@ export function createFetchWithCache({
             return {
               data: await serializeResponse(response, {
                 cacheable: false,
-                fallbackOnError: true,
               }),
               shouldCache: false,
             };
@@ -192,7 +191,6 @@ export function createFetchWithCache({
               data: await serializeResponse(response, {
                 bodyReader,
                 cacheable: false,
-                fallbackOnError: true,
               }),
               shouldCache: false,
             };
@@ -201,7 +199,6 @@ export function createFetchWithCache({
           const data = await serializeResponse(response, {
             bodyReader,
             cacheable: true,
-            fallbackOnError: true,
           });
 
           return {

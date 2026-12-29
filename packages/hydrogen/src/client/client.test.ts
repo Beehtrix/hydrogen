@@ -1330,6 +1330,63 @@ describe("createStorefrontClient", () => {
         expect(error).not.toBeInstanceOf(StorefrontTimeoutError);
       }
     });
+
+    it("throws StorefrontTimeoutError when a cached response body times out", async () => {
+      mockFetch.mockImplementationOnce((_url: string, init: RequestInit) => {
+        const stream = new ReadableStream({
+          start(controller) {
+            init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      });
+
+      const client = createPublicClient({
+        fetch: mockFetch,
+        cache: new MemoryKeyValueCache(),
+        defaultTimeoutInMs: 10,
+      });
+
+      await expect(client.graphql(SHOP_QUERY, { cache: Cache.long() })).rejects.toThrow(
+        StorefrontTimeoutError,
+      );
+    });
+
+    it("throws AbortError when a cached response body is aborted by the caller", async () => {
+      const controller = new AbortController();
+      const abortError = new DOMException("caller aborted", "AbortError");
+      mockFetch.mockImplementationOnce((_url: string, init: RequestInit) => {
+        const stream = new ReadableStream({
+          start(streamController) {
+            const fail = () => streamController.error(abortError);
+            if (init.signal?.aborted) fail();
+            else init.signal?.addEventListener("abort", fail);
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      });
+
+      const client = createPublicClient({
+        fetch: mockFetch,
+        cache: new MemoryKeyValueCache(),
+        defaultTimeoutInMs: 0,
+      });
+
+      const promise = client.graphql(SHOP_QUERY, {
+        cache: Cache.long(),
+        signal: controller.signal,
+      });
+      controller.abort(abortError);
+
+      const error = await promise.catch((caught: unknown) => caught);
+      expect(error).not.toBeInstanceOf(StorefrontApiError);
+      expect(error).toBeInstanceOf(DOMException);
+      expect((error as DOMException).name).toBe("AbortError");
+    });
   });
 });
 
